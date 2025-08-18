@@ -2,35 +2,24 @@ import numpy as np
 
 class KMAlg:
 
-    def __init__(self, wei_mat: np.array):
+    def __init__(self):
 
-        if len(wei_mat.shape) != 2:
-            raise ValueError("权值矩阵必须是二维数组")
-
-        wei_max_abs = np.max(np.abs(wei_mat))
-        if wei_max_abs == 0:
-            raise ValueError("权值矩阵必须有非零元素")
-
+        # 小数权值转整数的系数
         self.xfactor = 10000
+        # 无穷大值
         self.inf = self.xfactor + 1
 
-        a_len, b_len = wei_mat.shape
-        self.b_len_raw = b_len
-
-        # 权值矩阵
-        # 如果遇到b_len < a_len 补0 因为所有a一定需要匹配上一个b否则会死循环
-        if b_len < a_len:
-            self.wei_mat = np.concatenate((wei_mat, np.zeros((a_len, a_len - b_len))), axis=1)
-        else:
-            self.wei_mat = wei_mat
+        # b的原始长度 即权值矩阵原始列数
+        self.b_len_raw = 0
         
-        # 权值矩阵归一化再乘以一个factor
-        # 因为顶标运算使用加减法 故将权值矩阵转为整数以避免精度问题
-        self.wei_mat = self.wei_mat / wei_max_abs * self.xfactor
-        self.wei_mat = self.wei_mat.astype(int)
+        # 整型的权值矩阵
+        self.wei_mat = None
 
-        self.a_len, self.b_len = self.wei_mat.shape
-        
+        # a的长度 即权值矩阵行数
+        self.a_len = 0
+        # b的长度 即权值矩阵列数
+        self.b_len = 0
+
         # a的期望值 即a的顶标
         self.ex_a = None
         # b的期望值 即b的顶标
@@ -40,17 +29,77 @@ class KMAlg:
         # 记录每一轮匹配过的b
         self.vis_b = None
         # 记录每个b匹配到的a的idx 如果没有则为-1
-        self.match_a_in_b = np.full(self.b_len, -1, dtype=int)
+        self.match_a_in_b = None
         # 记录每个b如果能被a匹配到最少还需多少期望值
         self.slack = None
 
-
-    def run(self):
+    def _set_var(self, wei_mat: np.array):
         
-        # 每个a的初始期望值是与它有匹配关系的b的最大权值
+        # 入参检查
+        if len(wei_mat.shape) != 2:
+            raise ValueError("权值矩阵必须是二维数组")
+
+        wei_max_abs = np.max(np.abs(wei_mat))
+        if wei_max_abs == 0:
+            raise ValueError("权值矩阵必须有非零元素")
+
+        # b的原始长度赋值
+        a_len, b_len = wei_mat.shape
+        self.b_len_raw = b_len
+
+        # 权值矩阵赋值
+        # 如果遇到b_len < a_len 补0 因为所有a一定需要匹配上一个b否则会死循环
+        if b_len < a_len:
+            self.wei_mat = np.concatenate((wei_mat, np.zeros((a_len, a_len - b_len))), axis=1)
+        else:
+            self.wei_mat = wei_mat
+        # 权值矩阵归一化再乘以一个factor
+        # 因为顶标运算使用加减法 故将权值矩阵转为整数以避免精度问题
+        self.wei_mat = self.wei_mat / wei_max_abs * self.xfactor
+        self.wei_mat = self.wei_mat.astype(int)
+
+        # a的长度 b的长度赋值
+        self.a_len, self.b_len = self.wei_mat.shape
+
+        # 匹配上的结果赋初值
+        self.match_a_in_b = np.full(self.b_len, -1, dtype=int)
+
+        # a的期望值赋初值 每个a的初始期望值是与它有匹配关系的b的最大权值
         self.ex_a = np.max(self.wei_mat, axis=1)
-        # 每个b的初始期望值是0
+        # b的期望值赋初值 每个b的初始期望值是0
         self.ex_b = np.zeros(self.b_len, dtype=int)
+
+
+    # 迭代函数
+    def _dfs(self, a):
+        self.vis_a[a] = True
+
+        for b in range(0, self.b_len):
+            
+            # 每一轮匹配 每个b只尝试匹配一次
+            if self.vis_b[b]:
+                continue
+            
+            gap = self.ex_a[a] + self.ex_b[b] - self.wei_mat[a,b]
+
+            # 如果符合要求
+            if gap == 0:
+                self.vis_b[b] = True
+                # 找到一个没有匹配的b 或者该b的a可以找到其他a
+                if self.match_a_in_b[b] == -1 or self._dfs(self.match_a_in_b[b]):
+                    self.match_a_in_b[b] = a
+                    return True
+            else:
+                # slack 该b要得到一个a的匹配 还需多少期望值
+                self.slack[b] = min(self.slack[b], gap)
+
+        return False
+
+
+    def run(self, wei_mat: np.array):
+        
+        # 参数初始化
+        self._set_var(wei_mat)
         
         # 尝试为每一个a做匹配
         for i in range(0, self.a_len):
@@ -97,50 +146,24 @@ class KMAlg:
                 dct.update({int(idx_a): int(idx_b)})
         return dct
 
-    # 迭代函数
-    def _dfs(self, a):
-        self.vis_a[a] = True
-
-        for b in range(0, self.b_len):
-            
-            # 每一轮匹配 每个b只尝试匹配一次
-            if self.vis_b[b]:
-                continue
-            
-            gap = self.ex_a[a] + self.ex_b[b] - self.wei_mat[a,b]
-
-            # 如果符合要求
-            if gap == 0:
-                self.vis_b[b] = True
-                # 找到一个没有匹配的b 或者该b的a可以找到其他a
-                if self.match_a_in_b[b] == -1 or self._dfs(self.match_a_in_b[b]):
-                    self.match_a_in_b[b] = a
-                    return True
-            else:
-                # slack 该b要得到一个a的匹配 还需多少期望值
-                self.slack[b] = min(self.slack[b], gap)
-
-        return False
-
 
 if __name__ == '__main__':
 
+    km = KMAlg()
+
     wei = np.array([[0.1, 0.3, 0.3],
                     [0.2, 0.0, 0.0]])
-    km = KMAlg(wei)
-    match_dct = km.run()
+    match_dct = km.run(wei)
     print(match_dct)
 
     wei = np.array([[0.1, 0.3],
                     [0.2, 0.6],
                     [0.5, 0.2]])
-    km = KMAlg(wei)
-    match_dct = km.run()
+    match_dct = km.run(wei)
     print(match_dct)
 
     wei = np.array([[0.1, 0.3, 0.2],
                     [0.2, 0.6, 0.9],
                     [0.5, 0.2, 0.2]])
-    km = KMAlg(wei)
-    match_dct = km.run()
+    match_dct = km.run(wei)
     print(match_dct)
